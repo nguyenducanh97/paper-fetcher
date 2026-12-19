@@ -30,14 +30,15 @@ gh api -X POST repos/{owner}/paper-fetcher/pages -f "source[branch]=main" -f "so
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/). In Chrome or Edge, open `chrome://extensions`, then Tampermonkey's **Details**, and turn on **Allow user scripts**.
 2. On your site, click **Install the helper script** and then click Install.
-3. Reload the site. The status dot turns green.
-4. Allow "download multiple files" the first time a publisher site asks.
+3. In Tampermonkey **Dashboard → Settings**, set **Config mode** to *Advanced*. Under **Downloads**, set **Download Mode** to *Browser API*, save, and accept Chrome's permission prompt.
+4. In the browser's download settings, turn off **Ask where to save each file**.
+5. Reload the site. The status dot turns green.
 
 ## Use
 
-Paste one DOI or many, separated by any spacing or text. `10.xxxx/...`, `https://doi.org/...` and `doi:...` forms all work. Downloads start right away. Each row reports what was saved.
+Paste one DOI or many, separated by any spacing or text. `10.xxxx/...`, `https://doi.org/...` and `doi:...` forms all work. Downloads start right away, four articles at a time. Tabs close on their own once their files are saved, and only tabs that need your attention stay open. Each row reports what was saved.
 
-File names: `Author2024_First-words-of-title.pdf`, plus `..._SI1_<original name>` for supplements.
+Files go to `Downloads/Papers/` as `Author2024_First-words-of-title.pdf`, plus `..._SI1_<original name>` for supplements.
 
 You can also link to `https://<you>.github.io/paper-fetcher/?doi=10.xxxx/yyyy` to fetch one paper directly.
 

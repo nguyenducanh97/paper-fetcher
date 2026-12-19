@@ -38,10 +38,11 @@
     <ol>
       <li>Install the <a href="https://www.tampermonkey.net/" target="_blank" rel="noopener">Tampermonkey</a> extension (Chrome, Edge or Firefox). In Chrome or Edge, open the extension's details page and turn on <b>Allow user scripts</b>.</li>
       <li><a href="paper-fetcher.user.js">Install the helper script</a>. Tampermonkey shows an install page; click Install.</li>
+      <li>In Tampermonkey, open <b>Dashboard → Settings</b>, set <b>Config mode</b> to <i>Advanced</i>, then under <b>Downloads</b> set <b>Download Mode</b> to <i>Browser API</i> and save. Accept the permission Chrome asks for. This lets files save silently into a <code>Papers</code> folder.</li>
+      <li>In your browser's download settings, turn off <b>Ask where to save each file</b>.</li>
       <li>Reload this page. The status line above turns green.</li>
-      <li>The first time a publisher saves several files at once, your browser may ask to allow multiple downloads. Allow it for that site.</li>
     </ol>
-    <p class="hint">Files are saved to your normal Downloads folder as <code>Author2024_First-words-of-title.pdf</code>, and supplementary files as <code>…_SI1_originalname.ext</code>.</p>
+    <p class="hint">Paste as many DOIs as you like: four articles are handled at a time, tabs close by themselves when their files are saved, and only tabs that need you stay open. Files go to <code>Downloads/Papers/</code> as <code>Author2024_First-words-of-title.pdf</code>, with supplements as <code>…_SI1_originalname.ext</code>.</p>
   </section>
 </main>
 <script src="app.js"></script>

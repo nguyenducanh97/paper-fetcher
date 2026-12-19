@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DOI Paper Fetcher helper
 // @namespace    paper-fetcher
-// @version      1.0.0
+// @version      1.1.0
 // @description  Saves the article PDF and supplementary files for DOIs queued from the DOI Paper Fetcher page, using your own browser session (university access).
 // @match        *://*/*
 // @grant        GM_getValue
@@ -9,6 +9,7 @@
 // @grant        GM_openInTab
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addValueChangeListener
+// @grant        GM_download
 // @connect      *
 // @run-at       document-idle
 // @noframes
@@ -17,7 +18,7 @@
 (function () {
   'use strict';
 
-  const QUEUE_TTL = 45 * 60 * 1000; // queued DOIs expire after 45 minutes
+  const QUEUE_TTL = 6 * 60 * 60 * 1000; // queued DOIs expire after 6 hours (long batches wait their turn)
 
   // =====================================================================
   // 1. On the DOI Paper Fetcher site: accept the queue, open tabs, relay status
@@ -26,21 +27,60 @@
     document.documentElement.dataset.paperdl = 'ready';
     document.dispatchEvent(new CustomEvent('paperdl:ready'));
 
+    const MAX_TABS = 4;            // articles processed at the same time
+    const TAB_TIMEOUT = 120000;    // give up on a tab after 2 minutes
+    const waiting = [];            // DOIs not opened yet
+    const active = new Map();      // key -> { tab, timer }
+    const doiOf = new Map();       // key -> DOI as typed
+
+    const relay = (val) => document.dispatchEvent(new CustomEvent('paperdl:status', { detail: JSON.stringify(val) }));
+
     document.addEventListener('paperdl:queue', (e) => {
       let items;
       try { items = JSON.parse(e.detail); } catch { return; }
       const q = pruneQueue(GM_getValue('queue', {}));
       const now = Date.now();
-      for (const it of items) q[it.doi.toLowerCase()] = { ...it, queuedAt: now };
+      for (const it of items) {
+        const k = it.doi.toLowerCase();
+        q[k] = { ...it, queuedAt: now };
+        if (doiOf.has(k) && (active.has(k) || waiting.includes(k))) continue;
+        if (!doiOf.has(k)) GM_addValueChangeListener('status:' + k, onStatus);
+        doiOf.set(k, it.doi);
+        waiting.push(k);
+      }
       GM_setValue('queue', q);
-      items.forEach((it, i) => setTimeout(() => {
-        GM_openInTab('https://doi.org/' + it.doi + '#paperdl', { active: false, insert: true, setParent: true });
-      }, i * 1200));
+      pump();
     });
 
-    GM_addValueChangeListener('status', (_name, _old, val) => {
-      if (val) document.dispatchEvent(new CustomEvent('paperdl:status', { detail: JSON.stringify(val) }));
-    });
+    function pump() {
+      while (active.size < MAX_TABS && waiting.length) {
+        const k = waiting.shift();
+        // restart the expiry clock now that the article is actually being opened
+        const q = GM_getValue('queue', {});
+        if (q[k]) { q[k].queuedAt = Date.now(); GM_setValue('queue', q); }
+        const tab = GM_openInTab('https://doi.org/' + doiOf.get(k) + '#paperdl', { active: false, insert: true, setParent: true });
+        const timer = setTimeout(() => {
+          relay({ doi: doiOf.get(k), state: 'failed', msg: 'Timed out: the article page did not finish (bot check or slow site). Its tab is left open for you.', files: [] });
+          finish(k, false);
+        }, TAB_TIMEOUT);
+        active.set(k, { tab, timer });
+      }
+    }
+
+    function onStatus(_name, _old, val) {
+      if (!val) return;
+      relay(val);
+      if (['done', 'partial', 'failed'].includes(val.state)) finish(val.doi.toLowerCase(), val.state === 'done');
+    }
+
+    function finish(k, closeTab) {
+      const a = active.get(k);
+      if (!a) return;
+      clearTimeout(a.timer);
+      active.delete(k);
+      if (closeTab && a.tab && a.tab.close) setTimeout(() => a.tab.close(), 1500);
+      pump();
+    }
     return;
   }
 
@@ -120,7 +160,7 @@
   }
 
   function report(doi, state, msg, files) {
-    GM_setValue('status', { doi, state, msg, files, t: Date.now() });
+    GM_setValue('status:' + doi.toLowerCase(), { doi, state, msg, files, t: Date.now() });
   }
 
   function normDoi(s) {
@@ -234,6 +274,27 @@
       if (!/\.[a-z0-9]{1,5}$/i.test(filename) && isPdf) filename += '.pdf';
     }
     filename = safe(filename);
+    await saveFile(r.finalUrl || url, blob, filename);
+    await new Promise((res) => setTimeout(res, 300)); // space downloads out
+    return filename;
+  }
+
+  // Prefer Tampermonkey's downloader: no per-site "allow multiple downloads" prompt,
+  // and files can go into Downloads/Papers/. Fall back to a normal browser download.
+  function saveFile(url, blob, filename) {
+    return new Promise((resolve) => {
+      const fallback = () => { anchorSave(blob, filename); resolve(); };
+      if (typeof GM_download !== 'function') return fallback();
+      try {
+        GM_download({
+          url, name: 'Papers/' + filename, saveAs: false, conflictAction: 'uniquify',
+          onload: () => resolve(), onerror: fallback, ontimeout: fallback,
+        });
+      } catch { fallback(); }
+    });
+  }
+
+  function anchorSave(blob, filename) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = filename;
@@ -241,8 +302,6 @@
     document.body.appendChild(a);
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
-    await new Promise((res) => setTimeout(res, 400)); // space downloads out
-    return filename;
   }
 
   function makeToast() {
