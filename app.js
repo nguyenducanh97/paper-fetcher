@@ -4,6 +4,7 @@ const $ = (s) => document.querySelector(s);
 const doisEl = $('#dois');
 const emailEl = $('#email');
 const autoEl = $('#auto');
+const folderEl = $('#folder');
 const resultsEl = $('#results');
 const rows = new Map(); // key (lowercase doi) -> { item, el }
 let helperReady = false;
@@ -12,6 +13,8 @@ let helperReady = false;
 emailEl.value = localStorage.getItem('pdl-email') || '';
 autoEl.checked = localStorage.getItem('pdl-auto') !== '0';
 emailEl.addEventListener('change', () => localStorage.setItem('pdl-email', emailEl.value.trim()));
+folderEl.value = localStorage.getItem('pdl-folder') ?? 'Papers';
+folderEl.addEventListener('change', () => localStorage.setItem('pdl-folder', folderEl.value.trim()));
 autoEl.addEventListener('change', () => localStorage.setItem('pdl-auto', autoEl.checked ? '1' : '0'));
 
 // ---------- helper detection ----------
@@ -154,7 +157,7 @@ async function run() {
     const row = rows.get(doi.toLowerCase());
     let meta = {};
     try { meta = await resolve(doi); } catch { /* keep going with the DOI alone */ }
-    row.item = { doi, ...meta, base: baseName(meta, doi) };
+    row.item = { doi, ...meta, base: baseName(meta, doi), folder: folderEl.value.trim() };
     fillRow(row);
     if (!meta.found) setStatus(row, 'ready', 'Crossref and Unpaywall did not recognise this DOI; trying the article page anyway.');
     else setStatus(row, 'ready', helperReady ? 'Opening article…' : (meta.oaUrl ? 'An open-access PDF is available.' : (meta.upError || '')));

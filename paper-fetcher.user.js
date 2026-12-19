@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DOI Paper Fetcher helper
 // @namespace    paper-fetcher
-// @version      1.3.1
+// @version      1.4.0
 // @description  Saves the article PDF and supplementary files for DOIs queued from the DOI Paper Fetcher page, using your own browser session (university access).
 // @match        *://*/*
 // @grant        GM_getValue
@@ -102,12 +102,8 @@
         const blob = await r.blob();
         if ((await blob.slice(0, 5).text()) !== '%PDF-') return done(false, 'the PDF tab did not hold a PDF');
         const name = safe(handoff.base) + '.pdf';
-        const objUrl = URL.createObjectURL(blob);
-        const fallback = () => { anchorSave(blob, name); done(true); };
-        try {
-          GM_download({ url: objUrl, name: 'Papers/' + name, saveAs: false, conflictAction: 'uniquify',
-            onload: () => done(true), onerror: fallback, ontimeout: fallback });
-        } catch { fallback(); }
+        await saveFile(blob, name, handoff.folder);
+        done(true);
       } catch (e) { done(false, 'could not read the PDF tab: ' + e.message); }
     })();
     return;
@@ -142,6 +138,7 @@
 
     const saved = [];
     let mainSource = null;
+    currentFolder = item.folder;
     attempts.length = 0;
     htmlPdfLinks.length = 0;
 
@@ -263,6 +260,7 @@
     return out;
   }
 
+  let currentFolder = 'Papers'; // folder inside the browser's download folder, from the site's setting
   const attempts = []; // what each download attempt got back, for the status message
   const htmlPdfLinks = []; // PDF links that answered with a web page instead of a file
 
@@ -275,7 +273,7 @@
     }
     return new Promise((resolve) => {
       const key = 'handoff:' + item.doi.toLowerCase() + ':' + Date.now();
-      GM_setValue('handoff', { key, base: item.base, t: Date.now() });
+      GM_setValue('handoff', { key, base: item.base, folder: currentFolder, t: Date.now() });
       const tab = GM_openInTab(url, { active: false, insert: true });
       let finished = false;
       const end = (ok) => {
@@ -378,22 +376,30 @@
       if (!/\.[a-z0-9]{1,5}$/i.test(filename) && isPdf) filename += '.pdf';
     }
     filename = safe(filename);
-    if (r.viaPage) anchorSave(blob, filename); // the page already holds the file; save it as-is
-    else await saveFile(r.finalUrl || url, blob, filename);
+    await saveFile(blob, filename, currentFolder);
     await new Promise((res) => setTimeout(res, 300)); // space downloads out
     return filename;
   }
 
-  // Prefer Tampermonkey's downloader: no per-site "allow multiple downloads" prompt,
-  // and files can go into Downloads/Papers/. Fall back to a normal browser download.
-  function saveFile(url, blob, filename) {
+  // Save a file we already hold. Tampermonkey's downloader puts it straight into the chosen
+  // folder inside the browser's download folder, with no prompt; a normal browser download is the fallback.
+  function cleanFolder(f) {
+    if (f == null) return 'Papers';
+    return String(f).replace(/\\/g, '/').split('/').map((p) => p.replace(/[:*?"<>|\x00-\x1f]+/g, '_').trim())
+      .filter((p) => p && p !== '.' && p !== '..').join('/');
+  }
+
+  function saveFile(blob, filename, folder) {
+    const dir = cleanFolder(folder);
     return new Promise((resolve) => {
+      const objUrl = URL.createObjectURL(blob);
       const fallback = () => { anchorSave(blob, filename); resolve(); };
       if (typeof GM_download !== 'function') return fallback();
       try {
         GM_download({
-          url, name: 'Papers/' + filename, saveAs: false, conflictAction: 'uniquify',
-          onload: () => resolve(), onerror: fallback, ontimeout: fallback,
+          url: objUrl, name: (dir ? dir + '/' : '') + filename, saveAs: false, conflictAction: 'uniquify',
+          onload: () => { setTimeout(() => URL.revokeObjectURL(objUrl), 60000); resolve(); },
+          onerror: fallback, ontimeout: fallback,
         });
       } catch { fallback(); }
     });

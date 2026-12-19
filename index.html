@@ -25,10 +25,13 @@
       <label class="field">Email for Unpaywall
         <input id="email" type="email" placeholder="you@university.edu" autocomplete="email">
       </label>
+      <label class="field">Save into folder
+        <input id="folder" type="text" placeholder="Papers" spellcheck="false">
+      </label>
       <label class="check"><input type="checkbox" id="auto" checked> Start as soon as I paste</label>
       <button id="go" type="button">Fetch papers</button>
     </div>
-    <p class="hint">Unpaywall asks for an email with each request. It is saved only in this browser.</p>
+    <p class="hint">Unpaywall asks for an email with each request. The folder is created inside your browser's download folder (for example <code>Papers/Water review</code>); leave it empty to save straight into the download folder. Both settings are saved only in this browser.</p>
   </section>
 
   <section id="results" aria-live="polite"></section>
@@ -39,7 +42,7 @@
       <li>Install the <a href="https://www.tampermonkey.net/" target="_blank" rel="noopener">Tampermonkey</a> extension (Chrome, Edge or Firefox). In Chrome or Edge, open the extension's details page and turn on <b>Allow user scripts</b>.</li>
       <li><a href="paper-fetcher.user.js">Install the helper script</a>. Tampermonkey shows an install page; click Install.</li>
       <li>In Tampermonkey, open <b>Dashboard → Settings</b>, set <b>Config mode</b> to <i>Advanced</i>, then under <b>Downloads</b> set <b>Download Mode</b> to <i>Browser API</i> and save. Accept the permission Chrome asks for. This lets files save silently into a <code>Papers</code> folder.</li>
-      <li>In your browser's download settings, turn off <b>Ask where to save each file</b>.</li>
+      <li>In your browser's download settings, turn off <b>Ask where to save each file</b>. To keep papers on another drive, change the browser's download location there (for example to <code>D:\\Library</code>); the folder above is created inside it.</li>
       <li>Reload this page. The status line above turns green.</li>
     </ol>
     <p class="hint">Paste as many DOIs as you like: four articles are handled at a time, tabs close by themselves when their files are saved, and only tabs that need you stay open. Files go to <code>Downloads/Papers/</code> as <code>Author2024_First-words-of-title.pdf</code>, with supplements as <code>…_SI1_originalname.ext</code>.</p>
