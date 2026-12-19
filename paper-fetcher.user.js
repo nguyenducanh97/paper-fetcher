@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DOI Paper Fetcher helper
 // @namespace    paper-fetcher
-// @version      1.2.0
+// @version      1.3.0
 // @description  Saves the article PDF and supplementary files for DOIs queued from the DOI Paper Fetcher page, using your own browser session (university access).
 // @match        *://*/*
 // @grant        GM_getValue
@@ -9,6 +9,7 @@
 // @grant        GM_openInTab
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
 // @grant        GM_download
 // @connect      *
 // @run-at       document-idle
@@ -85,7 +86,23 @@
   }
 
   // =====================================================================
-  // 2. On any other page: act only if it is an article we queued
+  // 2. A PDF tab we opened ourselves (publishers like ScienceDirect only reveal
+  //    the real PDF address after their own JavaScript runs): save it, report back.
+  // =====================================================================
+  const handoff = GM_getValue('handoff', null);
+  if (handoff && Date.now() - handoff.t < 90000
+      && (document.contentType === 'application/pdf' || /\.pdf$/i.test(location.pathname))) {
+    GM_setValue('handoff', null);
+    const done = (ok) => GM_setValue(handoff.key, { ok, t: Date.now() });
+    GM_download({
+      url: location.href, name: 'Papers/' + safe(handoff.base) + '.pdf', saveAs: false, conflictAction: 'uniquify',
+      onload: () => done(true), onerror: () => done(false), ontimeout: () => done(false),
+    });
+    return;
+  }
+
+  // =====================================================================
+  // 3. On any other page: act only if it is an article we queued
   // =====================================================================
   const queue = pruneQueue(GM_getValue('queue', {}));
   if (!Object.keys(queue).length) return;
@@ -114,11 +131,20 @@
     const saved = [];
     let mainSource = null;
     attempts.length = 0;
+    htmlPdfLinks.length = 0;
 
     // --- main PDF: the publisher first (uses your institution's access), then Unpaywall
     const pdfCandidates = findPdfCandidates();
     for (const url of pdfCandidates) {
       if (await fetchAndSave(url, item.base + '.pdf', { mustBePdf: true })) { mainSource = 'publisher'; break; }
+    }
+    if (!mainSource) {
+      // A publisher link that answered with a web page: let a real tab follow it to the PDF.
+      for (const url of htmlPdfLinks.filter((u) => sameSite(u)).slice(0, 2)) {
+        report(item.doi, 'working', 'Opening the PDF link in a tab so the publisher can redirect to the file…', []);
+        if (await openPdfInTab(url, item)) { mainSource = 'publisher'; break; }
+        attempts.push(shortUrl(url) + ' → opened in a tab, no PDF arrived');
+      }
     }
     if (!mainSource && item.oaUrl) {
       if (await fetchAndSave(item.oaUrl, item.base + '.pdf', { mustBePdf: true })) mainSource = 'open access (Unpaywall)';
@@ -193,7 +219,9 @@
     const add = (u) => { u = abs(u); if (u && !out.includes(u)) out.push(u); };
     document.querySelectorAll('meta[name="citation_pdf_url"], meta[name="bepress_citation_pdf_url"], meta[name="eprints.document_url"]').forEach((m) => add(m.content));
     document.querySelectorAll('link[type="application/pdf"]').forEach((l) => add(l.href));
+    if (out.length) return out.map((u) => u.replace('/doi/epdf/', '/doi/pdfdirect/')).slice(0, 3);
     for (const a of document.querySelectorAll('a[href]')) {
+      if (a.closest('aside, [class*="recommend" i], [id*="recommend" i], [class*="related" i], [id*="related" i], [class*="cited-by" i]')) continue;
       const h = a.getAttribute('href');
       const t = (a.textContent + ' ' + (a.getAttribute('aria-label') || '') + ' ' + (a.title || '')).toLowerCase();
       if (SUPP_HREF.test(h) || SUPP_TEXT.test(t)) continue;
@@ -224,6 +252,33 @@
   }
 
   const attempts = []; // what each download attempt got back, for the status message
+  const htmlPdfLinks = []; // PDF links that answered with a web page instead of a file
+
+  function sameSite(u) { try { return new URL(u).origin === location.origin; } catch { return false; } }
+
+  async function openPdfInTab(url, item) {
+    // one hand-off at a time, so parallel article tabs never swap file names
+    for (let h = GM_getValue('handoff', null); h && Date.now() - h.t < 60000; h = GM_getValue('handoff', null)) {
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    return new Promise((resolve) => {
+      const key = 'handoff:' + item.doi.toLowerCase() + ':' + Date.now();
+      GM_setValue('handoff', { key, base: item.base, t: Date.now() });
+      const tab = GM_openInTab(url, { active: false, insert: true });
+      let finished = false;
+      const end = (ok) => {
+        if (finished) return;
+        finished = true;
+        GM_removeValueChangeListener(lid);
+        const h = GM_getValue('handoff', null);
+        if (h && h.key === key) GM_setValue('handoff', null); // release the turn if the tab never took it
+        setTimeout(() => { try { tab.close(); } catch { /* ignore */ } }, ok ? 1500 : 0);
+        resolve(ok);
+      };
+      const lid = GM_addValueChangeListener(key, (_n, _o, v) => { if (v) end(!!v.ok); });
+      setTimeout(() => end(false), 60000);
+    });
+  }
 
   function shortUrl(u) {
     try { const x = new URL(u); return x.hostname.replace(/^www\./, '') + x.pathname.slice(0, 40); } catch { return String(u).slice(0, 50); }
@@ -280,7 +335,10 @@
     const head = await blob.slice(0, 5).text();
     const isPdf = head === '%PDF-';
     const isHtml = /text\/html/i.test(r.responseHeaders || '') || /^\s*</.test(head);
-    if (opts.mustBePdf && !isPdf) attempts.push(shortUrl(url) + ' → ' + (isHtml ? 'web page, not a PDF' : 'not a PDF'));
+    if (opts.mustBePdf && !isPdf) {
+      attempts.push(shortUrl(url) + ' → ' + (isHtml ? 'web page, not a PDF' : 'not a PDF'));
+      if (isHtml && depth === 0 && !htmlPdfLinks.includes(url)) htmlPdfLinks.push(url);
+    }
 
     if (opts.mustBePdf && !isPdf) {
       // Some publishers (e.g. ScienceDirect) answer with an HTML page that redirects to the real PDF.
