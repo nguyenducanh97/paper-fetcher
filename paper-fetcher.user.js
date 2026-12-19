@@ -1,0 +1,260 @@
+// ==UserScript==
+// @name         DOI Paper Fetcher helper
+// @namespace    paper-fetcher
+// @version      1.0.0
+// @description  Saves the article PDF and supplementary files for DOIs queued from the DOI Paper Fetcher page, using your own browser session (university access).
+// @match        *://*/*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_openInTab
+// @grant        GM_xmlhttpRequest
+// @grant        GM_addValueChangeListener
+// @connect      *
+// @run-at       document-idle
+// @noframes
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  const QUEUE_TTL = 45 * 60 * 1000; // queued DOIs expire after 45 minutes
+
+  // =====================================================================
+  // 1. On the DOI Paper Fetcher site: accept the queue, open tabs, relay status
+  // =====================================================================
+  if (document.querySelector('meta[name="paperdl-site"]')) {
+    document.documentElement.dataset.paperdl = 'ready';
+    document.dispatchEvent(new CustomEvent('paperdl:ready'));
+
+    document.addEventListener('paperdl:queue', (e) => {
+      let items;
+      try { items = JSON.parse(e.detail); } catch { return; }
+      const q = pruneQueue(GM_getValue('queue', {}));
+      const now = Date.now();
+      for (const it of items) q[it.doi.toLowerCase()] = { ...it, queuedAt: now };
+      GM_setValue('queue', q);
+      items.forEach((it, i) => setTimeout(() => {
+        GM_openInTab('https://doi.org/' + it.doi + '#paperdl', { active: false, insert: true, setParent: true });
+      }, i * 1200));
+    });
+
+    GM_addValueChangeListener('status', (_name, _old, val) => {
+      if (val) document.dispatchEvent(new CustomEvent('paperdl:status', { detail: JSON.stringify(val) }));
+    });
+    return;
+  }
+
+  // =====================================================================
+  // 2. On any other page: act only if it is an article we queued
+  // =====================================================================
+  const queue = pruneQueue(GM_getValue('queue', {}));
+  if (!Object.keys(queue).length) return;
+
+  // Give script-heavy publisher pages (ScienceDirect, Wiley) time to render links.
+  setTimeout(() => scan(0), 2500);
+
+  function scan(attempt) {
+    const q = pruneQueue(GM_getValue('queue', {}));
+    const key = findPageDoi(q);
+    if (!key) {
+      if (attempt < 2) setTimeout(() => scan(attempt + 1), 3000);
+      return;
+    }
+    const item = q[key];
+    delete q[key]; // claim it so a reload does not download twice
+    GM_setValue('queue', q);
+    processArticle(item).catch((err) => report(item.doi, 'failed', 'Error: ' + err.message, []));
+  }
+
+  async function processArticle(item) {
+    const toast = makeToast();
+    toast('Paper Fetcher: saving ' + item.doi + '…');
+    report(item.doi, 'working', 'Article page found at ' + location.hostname + '. Downloading…', []);
+
+    const saved = [];
+    let mainSource = null;
+
+    // --- main PDF: the publisher first (uses your institution's access), then Unpaywall
+    const pdfCandidates = findPdfCandidates();
+    for (const url of pdfCandidates) {
+      if (await fetchAndSave(url, item.base + '.pdf', { mustBePdf: true })) { mainSource = 'publisher'; break; }
+    }
+    if (!mainSource && item.oaUrl) {
+      if (await fetchAndSave(item.oaUrl, item.base + '.pdf', { mustBePdf: true })) mainSource = 'open access (Unpaywall)';
+    }
+    if (mainSource) saved.push(item.base + '.pdf');
+
+    // --- supplementary files
+    const supps = findSupplements(new Set(pdfCandidates));
+    let n = 0;
+    for (const s of supps) {
+      n += 1;
+      const name = await fetchAndSave(s, `${item.base}_SI${n}`, { prefixOnly: true });
+      if (name) saved.push(name); else n -= 1;
+    }
+
+    let state, msg;
+    if (mainSource) {
+      state = 'done';
+      msg = `PDF from ${mainSource}; ${n} supplementary file${n === 1 ? '' : 's'}.`;
+    } else if (n) {
+      state = 'partial';
+      msg = `No PDF access here (not subscribed, and no open-access copy found); saved ${n} supplementary file${n === 1 ? '' : 's'}.`;
+    } else {
+      state = 'failed';
+      msg = pdfCandidates.length
+        ? 'The publisher refused the PDF (probably no subscription) and Unpaywall found no free copy. Try your library\'s interlibrary loan.'
+        : 'No PDF link found on the page, and Unpaywall found no free copy.';
+    }
+    report(item.doi, state, msg, saved);
+    toast('Paper Fetcher: ' + msg, state === 'done' ? 6000 : 12000);
+  }
+
+  // =====================================================================
+  // helpers
+  // =====================================================================
+  function pruneQueue(q) {
+    const now = Date.now();
+    for (const k of Object.keys(q)) if (now - (q[k].queuedAt || 0) > QUEUE_TTL) delete q[k];
+    return q;
+  }
+
+  function report(doi, state, msg, files) {
+    GM_setValue('status', { doi, state, msg, files, t: Date.now() });
+  }
+
+  function normDoi(s) {
+    if (!s) return '';
+    try { s = decodeURIComponent(s); } catch { /* ignore */ }
+    const m = s.match(/10\.\d{4,9}\/[^\s"'<>#?&]+/);
+    return m ? m[0].replace(/[.,;)]+$/, '').toLowerCase() : '';
+  }
+
+  function findPageDoi(q) {
+    const keys = Object.keys(q);
+    const sel = ['citation_doi', 'dc.identifier', 'DC.identifier', 'DC.Identifier', 'dc.Identifier', 'prism.doi', 'bepress_citation_doi', 'citation_DOI']
+      .map((n) => `meta[name="${n}"], meta[property="${n}"]`).join(',');
+    const candidates = [...document.querySelectorAll(sel)].map((m) => normDoi(m.content));
+    candidates.push(normDoi(location.href));
+    for (const c of candidates) if (c && q[c]) return c;
+    // Fallback: a queued DOI that appears in the URL or the page text.
+    const href = decodeURIComponent(location.href).toLowerCase();
+    const text = (document.body ? document.body.innerText : '').slice(0, 60000).toLowerCase();
+    return keys.find((k) => href.includes(k) || text.includes(k)) || null;
+  }
+
+  function abs(u) { try { return new URL(u, location.href).href; } catch { return null; } }
+
+  function findPdfCandidates() {
+    const out = [];
+    const add = (u) => { u = abs(u); if (u && !out.includes(u)) out.push(u); };
+    document.querySelectorAll('meta[name="citation_pdf_url"], meta[name="bepress_citation_pdf_url"], meta[name="eprints.document_url"]').forEach((m) => add(m.content));
+    document.querySelectorAll('link[type="application/pdf"]').forEach((l) => add(l.href));
+    for (const a of document.querySelectorAll('a[href]')) {
+      const h = a.getAttribute('href');
+      const t = (a.textContent + ' ' + (a.getAttribute('aria-label') || '') + ' ' + (a.title || '')).toLowerCase();
+      if (SUPP_HREF.test(h) || SUPP_TEXT.test(t)) continue;
+      if (/\/(pdf|epdf|pdfdirect|pdfft)(\/|\?|$)|\.pdf(\?|$)/i.test(h) && /pdf|download/.test(t)) add(h);
+    }
+    // Wiley: epdf is a viewer; pdfdirect is the file.
+    return out.map((u) => u.replace('/doi/epdf/', '/doi/pdfdirect/')).slice(0, 5);
+  }
+
+  const SUPP_HREF = /(\/suppl\/|suppl_file|\/esm\/|moesm\d|[-_]mmc\d|\/suppdata\/|downloadSupplement|supplementary[-_]?(material|file|data|information)|\/supplements?\/|data_sheet_\d|_si_\d|[-_]sup[-_]\d|\/media-\d|type=supplementary)/i;
+  const SUPP_TEXT = /(supplementary|supplemental|supporting information|electronic supplementary|\besi\b|additional file|data sheet|appendix [a-z0-9])/i;
+  const FILE_EXT = /\.(pdf|docx?|xlsx?|csv|tsv|txt|zip|rar|7z|gz|tgz|tar|pptx?|mp4|mov|avi|wmv|tiff?|png|jpe?g|gif|cif|xyz|mol2?|sdf|pdb|json|xml|r|py|ipynb|m|mat|h5|nc|rtf|odt|ods)(\?|#|$)/i;
+  const NO_EXT_OK = /(downloadSupplement|suppl_file|\/esm\/|type=supplementary|mdpi\.com\/.+\/s\d+$)/i;
+
+  function findSupplements(exclude) {
+    const out = [];
+    for (const a of document.querySelectorAll('a[href]')) {
+      const h = abs(a.getAttribute('href'));
+      if (!h || !/^https?:/.test(h) || exclude.has(h) || out.includes(h)) continue;
+      const t = (a.textContent + ' ' + (a.title || '') + ' ' + (a.getAttribute('aria-label') || '')).toLowerCase();
+      const hrefMatch = SUPP_HREF.test(h) || NO_EXT_OK.test(h);
+      const fileLike = FILE_EXT.test(h) || NO_EXT_OK.test(h);
+      const inSuppSection = !!a.closest('[id*="supp" i], [class*="supp" i], [id*="esi" i], [data-title*="Supplementary" i]');
+      if (fileLike && (hrefMatch || SUPP_TEXT.test(t) || inSuppSection)) out.push(h);
+      if (out.length >= 40) break;
+    }
+    return out;
+  }
+
+  function request(url) {
+    return new Promise((resolve) => {
+      GM_xmlhttpRequest({
+        method: 'GET', url, responseType: 'blob', timeout: 120000,
+        onload: (r) => resolve(r), onerror: () => resolve(null), ontimeout: () => resolve(null),
+      });
+    });
+  }
+
+  function headerFilename(headers) {
+    const m = /filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?/i.exec(headers || '');
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]); } catch { return m[1]; }
+  }
+
+  function urlFilename(u) {
+    try {
+      const url = new URL(u);
+      const f = url.searchParams.get('file') || url.pathname.split('/').filter(Boolean).pop();
+      return f ? decodeURIComponent(f) : null;
+    } catch { return null; }
+  }
+
+  function safe(name) { return name.replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').slice(0, 150); }
+
+  // Returns the saved filename, or null on failure.
+  async function fetchAndSave(url, name, opts = {}, depth = 0) {
+    const r = await request(url);
+    if (!r || r.status < 200 || r.status >= 300 || !r.response || r.response.size < 800) return null;
+    const blob = r.response;
+    const head = await blob.slice(0, 5).text();
+    const isPdf = head === '%PDF-';
+    const isHtml = /text\/html/i.test(r.responseHeaders || '') || /^\s*</.test(head);
+
+    if (opts.mustBePdf && !isPdf) {
+      // Some publishers (e.g. ScienceDirect) answer with an HTML page that redirects to the real PDF.
+      if (isHtml && depth < 2) {
+        const html = await blob.text();
+        const m = html.match(/https?:\/\/[^"'\s<>]*(?:pdf\.sciencedirectassets\.com|\.pdf)[^"'\s<>]*/i)
+          || html.match(/(?:window\.location(?:\.href)?\s*=|http-equiv="refresh"[^>]*url=)\s*['"]?([^'"\s>]+)/i);
+        const next = m && abs((m[1] || m[0]).replace(/&amp;/g, '&'));
+        if (next && next !== url) return fetchAndSave(next, name, opts, depth + 1);
+      }
+      return null;
+    }
+    if (!opts.mustBePdf && isHtml) return null; // a landing page, not a file
+
+    let filename = name;
+    if (opts.prefixOnly) {
+      const orig = headerFilename(r.responseHeaders) || urlFilename(r.finalUrl || url) || 'file';
+      filename = `${name}_${orig}`;
+      if (!/\.[a-z0-9]{1,5}$/i.test(filename) && isPdf) filename += '.pdf';
+    }
+    filename = safe(filename);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
+    await new Promise((res) => setTimeout(res, 400)); // space downloads out
+    return filename;
+  }
+
+  function makeToast() {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;max-width:360px;padding:10px 14px;'
+      + 'background:#1d1d1b;color:#fff;font:13px/1.45 system-ui,sans-serif;border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.25)';
+    let timer;
+    return (text, ttl) => {
+      box.textContent = text;
+      if (!box.isConnected) document.body.appendChild(box);
+      clearTimeout(timer);
+      if (ttl) timer = setTimeout(() => box.remove(), ttl);
+    };
+  }
+})();

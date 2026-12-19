@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="paperdl-site" content="1">
+<title>DOI Paper Fetcher</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>DOI Paper Fetcher</h1>
+    <p class="lede">Paste one or more DOIs or doi.org links. Each article opens in your own browser, so your university's subscriptions apply, and the helper saves the main PDF and every supplementary file it finds. If you have no access, it falls back to a legal open-access copy (Unpaywall) when one exists.</p>
+    <div id="helper" class="helper off">
+      <span class="dot"></span>
+      <span id="helper-text">Helper script not detected. Without it, you can still open articles and open-access PDFs from the list. <a href="#setup">Set it up</a>.</span>
+    </div>
+  </header>
+
+  <section class="card">
+    <label for="dois" class="label">DOIs</label>
+    <textarea id="dois" spellcheck="false" placeholder="10.1038/s41586-020-2649-2&#10;https://doi.org/10.1016/j.watres.2023.120000&#10;doi:10.1021/acs.est.3c01234"></textarea>
+    <div class="controls">
+      <label class="field">Email for Unpaywall
+        <input id="email" type="email" placeholder="you@university.edu" autocomplete="email">
+      </label>
+      <label class="check"><input type="checkbox" id="auto" checked> Start as soon as I paste</label>
+      <button id="go" type="button">Fetch papers</button>
+    </div>
+    <p class="hint">Unpaywall asks for an email with each request. It is saved only in this browser.</p>
+  </section>
+
+  <section id="results" aria-live="polite"></section>
+
+  <section id="setup" class="card setup">
+    <h2>One-time setup</h2>
+    <ol>
+      <li>Install the <a href="https://www.tampermonkey.net/" target="_blank" rel="noopener">Tampermonkey</a> extension (Chrome, Edge or Firefox). In Chrome or Edge, open the extension's details page and turn on <b>Allow user scripts</b>.</li>
+      <li><a href="paper-fetcher.user.js">Install the helper script</a>. Tampermonkey shows an install page; click Install.</li>
+      <li>Reload this page. The status line above turns green.</li>
+      <li>The first time a publisher saves several files at once, your browser may ask to allow multiple downloads. Allow it for that site.</li>
+    </ol>
+    <p class="hint">Files are saved to your normal Downloads folder as <code>Author2024_First-words-of-title.pdf</code>, and supplementary files as <code>…_SI1_originalname.ext</code>.</p>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
