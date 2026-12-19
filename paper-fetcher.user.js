@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DOI Paper Fetcher helper
 // @namespace    paper-fetcher
-// @version      1.3.0
+// @version      1.3.1
 // @description  Saves the article PDF and supplementary files for DOIs queued from the DOI Paper Fetcher page, using your own browser session (university access).
 // @match        *://*/*
 // @grant        GM_getValue
@@ -93,11 +93,23 @@
   if (handoff && Date.now() - handoff.t < 90000
       && (document.contentType === 'application/pdf' || /\.pdf$/i.test(location.pathname))) {
     GM_setValue('handoff', null);
-    const done = (ok) => GM_setValue(handoff.key, { ok, t: Date.now() });
-    GM_download({
-      url: location.href, name: 'Papers/' + safe(handoff.base) + '.pdf', saveAs: false, conflictAction: 'uniquify',
-      onload: () => done(true), onerror: () => done(false), ontimeout: () => done(false),
-    });
+    const done = (ok, why) => GM_setValue(handoff.key, { ok, why, t: Date.now() });
+    // This tab already shows the PDF, so read it from here (same site, same cookies)
+    // instead of asking another component to download the address again.
+    (async () => {
+      try {
+        const r = await fetch(location.href, { credentials: 'include' });
+        const blob = await r.blob();
+        if ((await blob.slice(0, 5).text()) !== '%PDF-') return done(false, 'the PDF tab did not hold a PDF');
+        const name = safe(handoff.base) + '.pdf';
+        const objUrl = URL.createObjectURL(blob);
+        const fallback = () => { anchorSave(blob, name); done(true); };
+        try {
+          GM_download({ url: objUrl, name: 'Papers/' + name, saveAs: false, conflictAction: 'uniquify',
+            onload: () => done(true), onerror: fallback, ontimeout: fallback });
+        } catch { fallback(); }
+      } catch (e) { done(false, 'could not read the PDF tab: ' + e.message); }
+    })();
     return;
   }
 
@@ -275,7 +287,11 @@
         setTimeout(() => { try { tab.close(); } catch { /* ignore */ } }, ok ? 1500 : 0);
         resolve(ok);
       };
-      const lid = GM_addValueChangeListener(key, (_n, _o, v) => { if (v) end(!!v.ok); });
+      const lid = GM_addValueChangeListener(key, (_n, _o, v) => {
+        if (!v) return;
+        if (!v.ok && v.why) attempts.push(v.why);
+        end(!!v.ok);
+      });
       setTimeout(() => end(false), 60000);
     });
   }
