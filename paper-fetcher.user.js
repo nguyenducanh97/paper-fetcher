@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DOI Paper Fetcher helper
 // @namespace    paper-fetcher
-// @version      1.1.0
+// @version      1.2.0
 // @description  Saves the article PDF and supplementary files for DOIs queued from the DOI Paper Fetcher page, using your own browser session (university access).
 // @match        *://*/*
 // @grant        GM_getValue
@@ -113,6 +113,7 @@
 
     const saved = [];
     let mainSource = null;
+    attempts.length = 0;
 
     // --- main PDF: the publisher first (uses your institution's access), then Unpaywall
     const pdfCandidates = findPdfCandidates();
@@ -143,8 +144,10 @@
     } else {
       state = 'failed';
       msg = pdfCandidates.length
-        ? 'The publisher refused the PDF (probably no subscription) and Unpaywall found no free copy. Try your library\'s interlibrary loan.'
+        ? 'The publisher did not hand over the PDF (no subscription, or a bot check) and Unpaywall found no free copy.'
         : 'No PDF link found on the page, and Unpaywall found no free copy.';
+      if (!item.oaUrl && !item.isOA) msg += ' (Unpaywall: ' + (item.upError ? 'not checked, add your email on the site' : 'no free copy') + ')';
+      if (attempts.length) msg += ' Tried: ' + attempts.slice(0, 6).join(' | ');
     }
     report(item.doi, state, msg, saved);
     toast('Paper Fetcher: ' + msg, state === 'done' ? 6000 : 12000);
@@ -220,7 +223,28 @@
     return out;
   }
 
-  function request(url) {
+  const attempts = []; // what each download attempt got back, for the status message
+
+  function shortUrl(u) {
+    try { const x = new URL(u); return x.hostname.replace(/^www\./, '') + x.pathname.slice(0, 40); } catch { return String(u).slice(0, 50); }
+  }
+
+  // Same-site links are fetched by the page itself (exactly like a click: same cookies,
+  // same headers, so bot checks see a normal visit). Other sites go through Tampermonkey.
+  async function request(url) {
+    let sameOrigin = false;
+    try { sameOrigin = new URL(url).origin === location.origin; } catch { /* ignore */ }
+    if (sameOrigin) {
+      try {
+        const r = await fetch(url, { credentials: 'include', redirect: 'follow' });
+        const headers = [...r.headers].map(([k, v]) => k + ': ' + v).join('\r\n');
+        return { status: r.status, response: await r.blob(), responseHeaders: headers, finalUrl: r.url, viaPage: true };
+      } catch { /* fall through to Tampermonkey */ }
+    }
+    return gmRequest(url);
+  }
+
+  function gmRequest(url) {
     return new Promise((resolve) => {
       GM_xmlhttpRequest({
         method: 'GET', url, responseType: 'blob', timeout: 120000,
@@ -248,19 +272,25 @@
   // Returns the saved filename, or null on failure.
   async function fetchAndSave(url, name, opts = {}, depth = 0) {
     const r = await request(url);
-    if (!r || r.status < 200 || r.status >= 300 || !r.response || r.response.size < 800) return null;
+    if (!r || r.status < 200 || r.status >= 300 || !r.response || r.response.size < 800) {
+      attempts.push(shortUrl(url) + ' → ' + (r ? 'HTTP ' + r.status : 'network error'));
+      return null;
+    }
     const blob = r.response;
     const head = await blob.slice(0, 5).text();
     const isPdf = head === '%PDF-';
     const isHtml = /text\/html/i.test(r.responseHeaders || '') || /^\s*</.test(head);
+    if (opts.mustBePdf && !isPdf) attempts.push(shortUrl(url) + ' → ' + (isHtml ? 'web page, not a PDF' : 'not a PDF'));
 
     if (opts.mustBePdf && !isPdf) {
       // Some publishers (e.g. ScienceDirect) answer with an HTML page that redirects to the real PDF.
       if (isHtml && depth < 2) {
-        const html = await blob.text();
-        const m = html.match(/https?:\/\/[^"'\s<>]*(?:pdf\.sciencedirectassets\.com|\.pdf)[^"'\s<>]*/i)
-          || html.match(/(?:window\.location(?:\.href)?\s*=|http-equiv="refresh"[^>]*url=)\s*['"]?([^'"\s>]+)/i);
-        const next = m && abs((m[1] || m[0]).replace(/&amp;/g, '&'));
+        const html = (await blob.text()).replace(/\\\//g, '/').replace(/\\u002F/gi, '/').replace(/&amp;/g, '&');
+        if (/challenge-platform|cf-chl|are you a robot|captcha/i.test(html)) { attempts.push(shortUrl(url) + ' → bot check'); return null; }
+        const m = html.match(/https?:\/\/pdf\.sciencedirectassets\.com[^"'\s<>\\]*/i)
+          || html.match(/(?:window\.location(?:\.href)?\s*=|location\.replace\(|http-equiv="refresh"[^>]*url=)\s*['"]?([^'"\s>)]+)/i)
+          || html.match(/https?:\/\/[^"'\s<>\\]+\.pdf(?:\?[^"'\s<>\\]*)?/i);
+        const next = m && abs(m[1] || m[0]);
         if (next && next !== url) return fetchAndSave(next, name, opts, depth + 1);
       }
       return null;
@@ -274,7 +304,8 @@
       if (!/\.[a-z0-9]{1,5}$/i.test(filename) && isPdf) filename += '.pdf';
     }
     filename = safe(filename);
-    await saveFile(r.finalUrl || url, blob, filename);
+    if (r.viaPage) anchorSave(blob, filename); // the page already holds the file; save it as-is
+    else await saveFile(r.finalUrl || url, blob, filename);
     await new Promise((res) => setTimeout(res, 300)); // space downloads out
     return filename;
   }
